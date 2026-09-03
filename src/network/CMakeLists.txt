@@ -9,8 +9,12 @@ file(GLOB lib_source
     rudp/*.cpp
     rudp/kcp_imp/*.h
     rudp/kcp_imp/*.c
+    gelf/*.hpp
+    gelf/*.cpp
 )
 option(NETWORK_DISABLE_SSL "disable network ssl support." OFF)
+
+find_package(ZLIB REQUIRED)
 
 
 # Add to source group, TREE will enable cmake to config the folder layout automatically
@@ -42,9 +46,11 @@ endif()
 target_link_libraries(${lib_name}
     PRIVATE
     BuildSettings
+    ZLIB::ZLIB
     PUBLIC
     ${GLOB_NAMESPACE}fundamental${STATIC_LIB_SUFFIX}
     asio
+    nlohmann::json
 )
 if(NETWORK_DISABLE_SSL)
     target_compile_definitions(${lib_name}
@@ -77,4 +83,11 @@ endif()
 if(IMPORT_GTEST)
     add_unit_test_executable(kcp_ping_test
         "rudp/kcp_imp/ikcp.c;rudp/kcp_imp/kcp_ping_test.cpp" "" "")
+    add_unit_test_executable(gelf_client_test "gelf/gelf_client_test.cpp" "" "")
+    if(TARGET gelf_client_test)
+        target_link_libraries(gelf_client_test
+            PRIVATE
+            ${lib_name}
+        )
+    endif()
 endif()

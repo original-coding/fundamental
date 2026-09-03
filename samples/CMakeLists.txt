@@ -27,6 +27,7 @@ if(F_BUILD_STATIC)
 
     if(FUNDAMENTAL_BUILD_NETWORK)
         add_subdirectory(TestTrafficProxy)
+        add_subdirectory(GelfLogProducer)
         if(IMPORT_GTEST)
             add_subdirectory(TestRpc)
             add_subdirectory(TestRudp)

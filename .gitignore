@@ -17,3 +17,6 @@ CMakeLists.txt.user*
 /sysroot*
 # test run artifacts
 /output/
+
+# gelf 集成测试本地配置（由 .env.example 复制，不入库）
+/src/network/gelf/.env
