@@ -1,7 +1,15 @@
 #pragma once
 #define CSV_IO_NO_THREAD
 // ref project https://github.com/ben-strasser/fast-cpp-csv-parser
+#if defined(_MSC_VER)
+    // vendored single-header parser: benign shadowing/narrowing inside csv.h
+    #pragma warning(push)
+    #pragma warning(disable : 4458 4267 4244)
+#endif
 #include "csv.h"
+#if defined(_MSC_VER)
+    #pragma warning(pop)
+#endif
 
 #include <cstring>
 #include <fstream>

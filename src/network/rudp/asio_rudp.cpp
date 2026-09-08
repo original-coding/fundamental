@@ -1321,8 +1321,9 @@ void rudp_client_context_imp::enable_data_keepalive() {
     // data-plane liveness detection via ikcp keepalive (defaults disabled);
     // dead link surfaces through the ikcp_update() return value
     if (socket_ref->keepalive_interval.current_value != 0) {
-        ikcp_enable_keepalive(kcp_object.get(), socket_ref->keepalive_interval.current_value,
-                              socket_ref->keepalive_max_count.current_value);
+        ikcp_enable_keepalive(kcp_object.get(),
+                              static_cast<IUINT32>(socket_ref->keepalive_interval.current_value),
+                              static_cast<IUINT32>(socket_ref->keepalive_max_count.current_value));
     }
 }
 

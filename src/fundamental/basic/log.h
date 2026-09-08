@@ -73,7 +73,8 @@ public:
         std::optional<LogLevel> minimumLevel;
         // log output path
         std::optional<std::string> logOutputPath;
-        // log output filebasename
+        // log output filebasename (the actual file is <programName>_<pid>_<date><ext>)
+        // a hard link named <programName><ext> is kept in logOutputPath pointing to the newest file
         std::optional<std::string> logOutputProgramName;
         // log file's ext
         std::optional<std::string> logOutputFileExt;

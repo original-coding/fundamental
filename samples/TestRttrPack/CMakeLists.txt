@@ -45,7 +45,3 @@ target_compile_definitions(${app_target_name}
     PRIVATE
         APP_NAME="${app_target_name}"
 )
-if(TARGET_PLATFORM_WINDOWS)
-target_compile_options(${app_target_name} PRIVATE /wd4506)  
-endif()
-

@@ -25,6 +25,10 @@
 #include <iostream>
 #include <sstream>
 
+#if !defined(_WIN32)
+    #include <poll.h>
+#endif
+
 using namespace network;
 using namespace network::rpc_service;
 static Fundamental::ThreadPool& s_test_pool = Fundamental::ThreadPool::Instance<101>();
@@ -1725,8 +1729,13 @@ TEST(rpc_test, test_frp_unknown_command_circuit_breaker) {
     };
     auto conn_alive = [&]() -> bool {
         // SO_RCVTIMEO 在部分沙箱环境不生效，用 poll 探测：200ms 无数据=存活，可读后 recv==0=已释放
+#if defined(_WIN32)
+        WSAPOLLFD pfd { sock.native_handle(), POLLIN, 0 };
+        int pr = ::WSAPoll(&pfd, 1, 200);
+#else
         pollfd pfd { sock.native_handle(), POLLIN, 0 };
         int pr = ::poll(&pfd, 1, 200);
+#endif
         if (pr <= 0) return true; // 超时/被打断：连接仍存活
         char buf[4];
         return ::recv(sock.native_handle(), buf, sizeof(buf), 0) > 0;
@@ -1772,8 +1781,14 @@ TEST(rpc_test, test_socks5_udp_associate) {
     asio::ip::udp::socket echo_sock(echo_ios, asio::ip::udp::endpoint(asio::ip::udp::v4(), 0));
     auto echo_port = echo_sock.local_endpoint().port();
     // SO_RCVTIMEO：另一线程 close 无法唤醒阻塞中的 recvfrom（POSIX 陷阱），用超时轮询退出
+#if defined(_WIN32)
+    DWORD recv_timeout_ms = 100;
+    setsockopt(echo_sock.native_handle(), SOL_SOCKET, SO_RCVTIMEO,
+               reinterpret_cast<const char*>(&recv_timeout_ms), sizeof(recv_timeout_ms));
+#else
     timeval tv { 0, 100000 };
     setsockopt(echo_sock.native_handle(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
     std::atomic_bool echo_stop = false;
     std::thread echo_thread([&]() {
         std::array<char, 1024> buf {};

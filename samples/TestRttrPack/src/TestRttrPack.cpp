@@ -22,6 +22,24 @@
 #include <vector>
 using namespace rttr;
 
+// Windows (MSVC) does not provide the POSIX setenv/unsetenv helpers; provide
+// thin wrappers so the env-replacement test compiles on both platforms.
+static void test_setenv(const char* name, const char* value, int overwrite) {
+#if defined(_WIN32)
+    (void)overwrite; // _putenv_s always replaces
+    _putenv_s(name, value);
+#else
+    setenv(name, value, overwrite);
+#endif
+}
+static void test_unsetenv(const char* name) {
+#if defined(_WIN32)
+    _putenv_s(name, nullptr);
+#else
+    unsetenv(name);
+#endif
+}
+
 static nlohmann::json json_from_string(const std::string& str, bool& ok) {
     try {
         ok = true;
@@ -766,28 +784,28 @@ void test_env_replace() {
 
     // Test 0: master switch OFF -> no replacement even with __env_replace__ metadata
     {
-        setenv("TEST_PATH", "/home/user/data", 1);
+        test_setenv("TEST_PATH", "/home/user/data", 1);
         std::string json = R"({"path": "${TEST_PATH}", "port": 0, "normal_str": "hello"})";
         TestEnvReplaceObject obj;
         FASSERT(from_json(json, obj));  // default option, enable_env_replace = false
         FASSERT(obj.path == "${TEST_PATH}");  // NOT replaced
-        unsetenv("TEST_PATH");
+        test_unsetenv("TEST_PATH");
     }
 
     // Test 1: string with ${VAR}, env var exists
     {
-        setenv("TEST_PATH", "/home/user/data", 1);
+        test_setenv("TEST_PATH", "/home/user/data", 1);
         std::string json = R"({"path": "${TEST_PATH}", "port": 0, "normal_str": "hello"})";
         TestEnvReplaceObject obj;
         FASSERT(from_json(json, obj, option));
         FASSERT(obj.path == "/home/user/data");
         FASSERT(obj.normal_str == "hello");
-        unsetenv("TEST_PATH");
+        test_unsetenv("TEST_PATH");
     }
 
     // Test 2: string with ${VAR}, env var not set -> use default
     {
-        unsetenv("TEST_PATH");
+        test_unsetenv("TEST_PATH");
         std::string json = R"({"path": "${TEST_PATH}", "port": 0, "normal_str": "hello"})";
         TestEnvReplaceObject obj;
         FASSERT(from_json(json, obj, option));
@@ -796,17 +814,17 @@ void test_env_replace() {
 
     // Test 3: int with ${VAR}, env var exists and converts
     {
-        setenv("TEST_PORT", "9090", 1);
+        test_setenv("TEST_PORT", "9090", 1);
         std::string json = R"({"path": "/tmp", "port": "${TEST_PORT}", "normal_str": "hello"})";
         TestEnvReplaceObject obj;
         FASSERT(from_json(json, obj, option));
         FASSERT(obj.port == 9090);
-        unsetenv("TEST_PORT");
+        test_unsetenv("TEST_PORT");
     }
 
     // Test 4: int with ${VAR}, env var not set -> use default
     {
-        unsetenv("TEST_PORT");
+        test_unsetenv("TEST_PORT");
         std::string json = R"({"path": "/tmp", "port": "${TEST_PORT}", "normal_str": "hello"})";
         TestEnvReplaceObject obj;
         FASSERT(from_json(json, obj, option));
@@ -815,44 +833,44 @@ void test_env_replace() {
 
     // Test 5: int with ${VAR}, env var non-numeric -> use default
     {
-        setenv("TEST_PORT", "not_a_number", 1);
+        test_setenv("TEST_PORT", "not_a_number", 1);
         std::string json = R"({"path": "/tmp", "port": "${TEST_PORT}", "normal_str": "hello"})";
         TestEnvReplaceObject obj;
         FASSERT(from_json(json, obj, option));
         FASSERT(obj.port == 8080);
-        unsetenv("TEST_PORT");
+        test_unsetenv("TEST_PORT");
     }
 
     // Test 6: property without __env_replace__ -> no replacement
     {
-        setenv("TEST_PATH", "/should/not/replace", 1);
+        test_setenv("TEST_PATH", "/should/not/replace", 1);
         std::string json = R"({"path": "/tmp", "port": 0, "normal_str": "${TEST_PATH}"})";
         TestEnvReplaceObject obj;
         FASSERT(from_json(json, obj, option));
         FASSERT(obj.normal_str == "${TEST_PATH}");
-        unsetenv("TEST_PATH");
+        test_unsetenv("TEST_PATH");
     }
 
     // Test 7: $VAR format (without braces)
     {
-        setenv("TEST_PATH", "/home/user/data", 1);
+        test_setenv("TEST_PATH", "/home/user/data", 1);
         std::string json = R"({"path": "$TEST_PATH", "port": 0, "normal_str": "hello"})";
         TestEnvReplaceObject obj;
         FASSERT(from_json(json, obj, option));
         FASSERT(obj.path == "/home/user/data");
-        unsetenv("TEST_PATH");
+        test_unsetenv("TEST_PATH");
     }
 
     // Test 8: mixed text with inline ${VAR}
     {
-        setenv("TEST_HOST", "localhost", 1);
-        setenv("TEST_PORT2", "8080", 1);
+        test_setenv("TEST_HOST", "localhost", 1);
+        test_setenv("TEST_PORT2", "8080", 1);
         std::string json = R"({"path": "${TEST_HOST}:${TEST_PORT2}", "port": 0, "normal_str": "hello"})";
         TestEnvReplaceObject obj;
         FASSERT(from_json(json, obj, option));
         FASSERT(obj.path == "localhost:8080");
-        unsetenv("TEST_HOST");
-        unsetenv("TEST_PORT2");
+        test_unsetenv("TEST_HOST");
+        test_unsetenv("TEST_PORT2");
     }
 
     FINFO("test_env_replace all passed");

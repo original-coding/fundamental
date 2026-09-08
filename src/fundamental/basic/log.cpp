@@ -61,12 +61,14 @@ public:
     // create daily file sink which rotates on given time
     NativeLogSink(Logger* logger,
                   filename_t base_filename,
+                  filename_t latest_log_link,
                   int rotation_hour,
                   int rotation_minute,
                   std::size_t logFileLimitSize,
                   std::int64_t logFileMaxExistedSec) :
-    loggerRef(logger), m_baseFilename(std::move(base_filename)), m_logFileLimitSize(logFileLimitSize),
-    m_logFileMaxExistedSec(logFileMaxExistedSec), m_rotationH(rotation_hour), m_rotationM(rotation_minute) {
+    loggerRef(logger), m_baseFilename(std::move(base_filename)), m_latestLogLink(std::move(latest_log_link)),
+    m_logFileLimitSize(logFileLimitSize), m_logFileMaxExistedSec(logFileMaxExistedSec), m_rotationH(rotation_hour),
+    m_rotationM(rotation_minute) {
         if (rotation_hour < 0 || rotation_hour > 23 || rotation_minute < 0 || rotation_minute > 59) {
             m_rotationH = 0;
             m_rotationM = 0;
@@ -195,6 +197,27 @@ private:
                 DistcleanLogPath();
             }
             m_fileHelper.open(newFileName);
+            UpdateLatestLogLink();
+        } catch (const std::exception& e) {
+            auto errorHandler = loggerRef->errorHandler;
+            if (errorHandler) errorHandler(e.what());
+        }
+    }
+
+    void UpdateLatestLogLink() {
+        if (m_latestLogLink.empty() || m_lastLogFileName.empty()) return;
+        try {
+            std_fs::path linkPath(m_latestLogLink);
+            std::error_code ec;
+            std_fs::remove(linkPath, ec); // drop any stale link / regular file
+            ec.clear();
+            // hard link works without privileges on both Windows (NTFS, same volume)
+            // and Linux, and shares the inode so the link always shows current content
+            std_fs::create_hard_link(std_fs::path(m_lastLogFileName), linkPath, ec);
+            if (ec) {
+                auto errorHandler = loggerRef->errorHandler;
+                if (errorHandler) errorHandler("create hard link " + m_latestLogLink + " failed: " + ec.message());
+            }
         } catch (const std::exception& e) {
             auto errorHandler = loggerRef->errorHandler;
             if (errorHandler) errorHandler(e.what());
@@ -241,6 +264,7 @@ private:
     Logger* const loggerRef;
 
     filename_t m_baseFilename;
+    filename_t m_latestLogLink;
     std::string m_outputDir;
     std::string m_matchStr;
 
@@ -305,14 +329,18 @@ void Logger::Initialize(LoggerInitOptions options, Logger* logger) {
         auto logOutputPath = options.logOutputPath.value_or(LoggerInitOptions::kDefaultLogOutputPath);
         auto logOutputProgramName =
             options.logOutputProgramName.value_or(LoggerInitOptions::kDefaultLogOutputProgramName);
+        std::string latestLogLink;
         if (!logOutputPath.empty() && !logOutputProgramName.empty()) {
             details::PrepareLogdir(logOutputPath);
+            auto logOutputFileExt = options.logOutputFileExt.value_or(LoggerInitOptions::kDefaultLogOutputFileExt);
             fileName = logOutputPath + "/" + logOutputProgramName + "_" + std::to_string(Utils::GetProcessId()) +
-                       options.logOutputFileExt.value_or(LoggerInitOptions::kDefaultLogOutputFileExt);
+                       logOutputFileExt;
+            // a stable hard link (e.g. <program name>.log) pointing to the newest log file
+            latestLogLink = logOutputPath + "/" + logOutputProgramName + logOutputFileExt;
         }
         if (!fileName.empty()) { // init file writer
             logger->nativeLogSink = std::make_shared<details::NativeLogSink>(
-                logger, fileName, options.rotationHour.value_or(LoggerInitOptions::kDefaultRotationHour),
+                logger, fileName, latestLogLink, options.rotationHour.value_or(LoggerInitOptions::kDefaultRotationHour),
                 options.rotationMin.value_or(LoggerInitOptions::kDefaultRotationMin),
                 options.logFileLimitSize.value_or(LoggerInitOptions::kDefaultLogFileLimitSize),
                 options.maxLogReserveTimeSec.value_or(LoggerInitOptions::kDefaultMaxLogReserveTimeSec));
