@@ -141,6 +141,15 @@ void fromjson_recursively(const json& json_object,
             const Fundamental::json& json_value = iter.value();
 
             auto child_option = option;
+            // Deserialization extension: env replacement + JSON default.
+            //
+            // A JSON default (__json_default_value__) emitted by the serializer may be a
+            // template carrying "${VAR}" placeholders -- typically the serialized form of
+            // another object whose fields declare __env_replace__ / __env_default__. By
+            // re-parsing that emitted default into the target type with
+            // enable_env_replace = true, this block resolves the placeholders (missing env
+            // vars fall back to the per-field __env_default__), yielding the final
+            // env-resolved object.
             if (option.enable_env_replace) {
                 child_option.apply_env_replace = false;
                 auto env_replace_meta = prop.get_metadata(RttrMetaControlOption::EnvReplaceMetaDataKey());

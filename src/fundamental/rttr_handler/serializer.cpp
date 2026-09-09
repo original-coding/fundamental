@@ -90,6 +90,26 @@ bool write_atomic_types_to_json(const type& t, const variant& var, Fundamental::
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
+// Serialization extension: JSON default + env replacement.
+//
+// A JSON-typed property can declare a default value via __json_default_value__. When the
+// property serializes to null, this helper substitutes that default. The default is
+// emitted verbatim, so it may be a JSON template (e.g. {"region": "${REGION}"}) derived
+// from another env-replaceable object. To obtain the final env-resolved object, re-parse
+// the emitted default with from_json / from_json_obj while enable_env_replace is true;
+// the deserializer (see deserializer.cpp) substitutes placeholders using the target
+// object type's __env_replace__ / __env_default__ metadata.
+static rttr::variant resolve_json_default_value(const rttr::property& prop, const rttr::variant& prop_value) {
+    if (prop_value.is_type<nlohmann::json>() && prop_value.get_value<nlohmann::json>().is_null()) {
+        auto default_json = prop.get_metadata(Fundamental::RttrMetaControlOption::JsonDefaultValueMetaDataKey());
+        if (default_json.is_valid() && default_json.is_type<nlohmann::json>()) {
+            return default_json;
+        }
+    }
+    return prop_value;
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////
 
 static Fundamental::json write_array(const variant_sequential_view& view,
                                      const Fundamental::RttrSerializeOption& option) {
@@ -333,7 +353,8 @@ std::string write_variant_with_comment(const variant& var,
                 ret += prop.get_name().to_string();
                 ret += "\": ";
 
-                ret += write_variant_with_comment(prop_value, new_flag, indent_string, new_indent, option);
+                ret += write_variant_with_comment(resolve_json_default_value(prop, prop_value), new_flag, indent_string,
+                                                  new_indent, option);
                 if (index < total_element_size - 1) {
                     ret += ",\n";
                 } else {
@@ -366,7 +387,7 @@ Fundamental::json to_json_recursively(const instance& obj2, const Fundamental::R
 
         const auto name = prop.get_name();
         bool flag;
-        Fundamental::json child = write_variant(prop_value, flag, option);
+        Fundamental::json child = write_variant(resolve_json_default_value(prop, prop_value), flag, option);
         if (!flag) {
             std::cerr << "cannot serialize property: " << name << std::endl;
         }

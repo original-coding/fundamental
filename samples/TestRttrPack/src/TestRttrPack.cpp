@@ -261,6 +261,37 @@ struct TestEnvReplaceObject {
     }
 };
 
+struct TestJsonDefaultObject {
+    TestJsonDefaultObject() = default;
+    nlohmann::json object;
+    bool operator==(const TestJsonDefaultObject& other) const noexcept {
+        return object == other.object;
+    }
+};
+
+struct TestJsonDefaultNotJsonMetaObject {
+    TestJsonDefaultNotJsonMetaObject() = default;
+    nlohmann::json object;
+};
+
+// An object type whose string fields are env-replaceable; used as the target type when
+// re-parsing a JSON default template (the "__json_default_value__" extension).
+struct TestEnvDefaultMetaObject {
+    TestEnvDefaultMetaObject() = default;
+    std::string region;
+    int port = 0;
+    bool operator==(const TestEnvDefaultMetaObject& other) const noexcept {
+        return region == other.region && port == other.port;
+    }
+};
+
+// A JSON-typed property whose default value is the serialized form of an env-replaceable
+// object (a template carrying "${VAR}" placeholders).
+struct TestJsonDefaultEnvObject {
+    TestJsonDefaultEnvObject() = default;
+    nlohmann::json object;
+};
+
 RTTR_REGISTRATION {
     rttr::registration::class_<point2d>("point2d")
         .constructor()(rttr::policy::ctor::as_object)
@@ -381,13 +412,56 @@ RTTR_REGISTRATION {
             )
             .property("normal_str", &register_type::normal_str);
     }
+    {
+        using register_type = TestJsonDefaultObject;
+        rttr::registration::class_<register_type>("TestJsonDefaultObject")
+            .constructor()(rttr::policy::ctor::as_object)
+            .property("object", &register_type::object)(
+                metadata(Fundamental::RttrMetaControlOption::JsonDefaultValueMetaDataKey(),
+                         nlohmann::json({ { "a", 1 }, { "b", "default" } }))
+            );
+    }
+    {
+        using register_type = TestJsonDefaultNotJsonMetaObject;
+        rttr::registration::class_<register_type>("TestJsonDefaultNotJsonMetaObject")
+            .constructor()(rttr::policy::ctor::as_object)
+            .property("object", &register_type::object)(
+                metadata(Fundamental::RttrMetaControlOption::JsonDefaultValueMetaDataKey(), std::string("not-json"))
+            );
+    }
+    {
+        using register_type = TestEnvDefaultMetaObject;
+        rttr::registration::class_<register_type>("TestEnvDefaultMetaObject")
+            .constructor()(rttr::policy::ctor::as_object)
+            .property("region", &register_type::region)(
+                metadata(Fundamental::RttrMetaControlOption::EnvReplaceMetaDataKey(), true),
+                metadata(Fundamental::RttrMetaControlOption::EnvDefaultMetaDataKey(), std::string("us-east"))
+            )
+            .property("port", &register_type::port)(
+                metadata(Fundamental::RttrMetaControlOption::EnvReplaceMetaDataKey(), true),
+                metadata(Fundamental::RttrMetaControlOption::EnvDefaultMetaDataKey(), 8080)
+            );
+    }
+    {
+        using register_type = TestJsonDefaultEnvObject;
+        rttr::registration::class_<register_type>("TestJsonDefaultEnvObject")
+            .constructor()(rttr::policy::ctor::as_object)
+            .property("object", &register_type::object)(
+                metadata(Fundamental::RttrMetaControlOption::JsonDefaultValueMetaDataKey(),
+                         nlohmann::json({ { "region", "${TEST_REGION}" }, { "port", "${TEST_PORT}" } }))
+            );
+    }
 }
 
 void test_normal_packer();
 void test_env_replace();
+void test_json_default_value();
+void test_json_default_env_replace();
 int main(int argc, char* argv[]) {
     test_normal_packer();
     test_env_replace();
+    test_json_default_value();
+    test_json_default_env_replace();
     using namespace Fundamental::io;
     auto type = rttr::type::get<std::set<TestContainerEle>>();
 
@@ -874,6 +948,90 @@ void test_env_replace() {
     }
 
     FINFO("test_env_replace all passed");
+}
+
+void test_json_default_value() {
+    using namespace Fundamental::io;
+
+    // Test 1: json member is null and a json default exists -> use the default
+    {
+        TestJsonDefaultObject obj;
+        // obj.object is default-constructed nlohmann::json() => null
+        auto json_obj = to_json_obj(obj);
+        FASSERT(!json_obj["object"].is_null());
+        FASSERT(json_obj["object"] == nlohmann::json({ { "a", 1 }, { "b", "default" } }));
+    }
+
+    // Test 2: json member has a value -> keep the value, do not apply default
+    {
+        TestJsonDefaultObject obj;
+        obj.object = nlohmann::json({ { "x", 10 } });
+        auto json_obj = to_json_obj(obj);
+        FASSERT(json_obj["object"] == nlohmann::json({ { "x", 10 } }));
+    }
+
+    // Test 3: json member is explicitly null, and default is not a json type -> stays null
+    {
+        TestJsonDefaultNotJsonMetaObject obj;
+        // obj.object is null; metadata default is a std::string => not json type
+        auto json_obj = to_json_obj(obj);
+        FASSERT(json_obj["object"].is_null());
+    }
+
+    // Test 4: end-to-end via to_json string
+    {
+        TestJsonDefaultObject obj;
+        auto data = to_json(obj);
+        bool ok      = false;
+        auto json_obj = json_from_string(data, ok);
+        FASSERT(ok);
+        FASSERT(json_obj["object"] == nlohmann::json({ { "a", 1 }, { "b", "default" } }));
+    }
+
+    // Test 5: to_comment_json also applies the default
+    {
+        TestJsonDefaultObject obj;
+        auto data = to_comment_json(obj);
+        // the default json { "a": 1, "b": "default" } must be emitted, not null
+        FASSERT(data.find("\"b\": \"default\"") != std::string::npos);
+        FASSERT(data.find("\"a\": 1") != std::string::npos);
+    }
+
+    FINFO("test_json_default_value all passed");
+}
+
+void test_json_default_env_replace() {
+    using namespace Fundamental::io;
+
+    Fundamental::RttrDeserializeOption option;
+    option.enable_env_replace = true;
+
+    // Simulate the extension: the default value of a JSON-typed property is the
+    // serialized form of another env-replaceable object, i.e. a JSON template carrying
+    // "${VAR}" placeholders. The serializer emits the template verbatim...
+    TestJsonDefaultEnvObject target;
+    auto json_obj = to_json_obj(target);
+    FASSERT(json_obj["object"]["region"] == "${TEST_REGION}");
+    FASSERT(json_obj["object"]["port"] == "${TEST_PORT}");
+
+    // ...and a second parse (from_json_obj with env replacement) resolves the template
+    // into the final env-replaced object.
+    test_setenv("TEST_REGION", "cn-north", 1);
+    test_setenv("TEST_PORT", "9090", 1);
+    TestEnvDefaultMetaObject final_obj;
+    FASSERT(from_json_obj(json_obj["object"], final_obj, option));
+    FASSERT(final_obj.region == "cn-north");
+    FASSERT(final_obj.port == 9090);
+    test_unsetenv("TEST_REGION");
+    test_unsetenv("TEST_PORT");
+
+    // Missing env vars fall back to the per-field __env_default__ values.
+    TestEnvDefaultMetaObject fallback_obj;
+    FASSERT(from_json_obj(json_obj["object"], fallback_obj, option));
+    FASSERT(fallback_obj.region == "us-east");
+    FASSERT(fallback_obj.port == 8080);
+
+    FINFO("test_json_default_env_replace all passed");
 }
 
 void test_normal_packer() {

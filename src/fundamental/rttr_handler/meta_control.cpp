@@ -27,6 +27,11 @@ std::string RttrMetaControlOption::EnvDefaultMetaDataKey() {
     return kEnvDefaultMetaDataKey;
 }
 
+std::string RttrMetaControlOption::JsonDefaultValueMetaDataKey() {
+    static constexpr const char* kJsonDefaultValueMetaDataKey = "__json_default_value__";
+    return kJsonDefaultValueMetaDataKey;
+}
+
 bool RttrMetaControlOption::HasInterSection(const RttrControlMetaDataType& data1,
                                             const RttrControlMetaDataType& data2) {
     std::vector<RttrControlMetaDataType::value_type> out;

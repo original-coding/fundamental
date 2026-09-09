@@ -28,6 +28,22 @@ struct RttrMetaControlOption {
     static std::string CommentMetaDataKey();
     static std::string EnvReplaceMetaDataKey();
     static std::string EnvDefaultMetaDataKey();
+    // Metadata key: "__json_default_value__".
+    //
+    // Declares a default JSON value for a JSON-typed property. During serialization
+    // (to_json / to_json_obj / to_comment_json) a property whose value serializes to
+    // null falls back to this default when the metadata exists and holds an
+    // nlohmann::json value.
+    //
+    // Extension (env-replaceable default):
+    //   The default value is often the serialized form of another object that is itself
+    //   env-replaceable (its fields carry __env_replace__ / __env_default__). In that
+    //   case the default acts as a JSON template whose string leaves may contain
+    //   "${VAR}" placeholders. To obtain the final env-resolved object, re-parse the
+    //   emitted default with from_json / from_json_obj while
+    //   RttrDeserializeOption::enable_env_replace is true; the deserializer resolves the
+    //   placeholders against the target object type's __env_replace__ metadata.
+    static std::string JsonDefaultValueMetaDataKey();
     static bool HasInterSection(const RttrControlMetaDataType& data1, const RttrControlMetaDataType& data2);
     bool ValidateSerialize(const rttr::property& prop) const;
 };
