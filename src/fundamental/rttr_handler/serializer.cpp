@@ -353,8 +353,11 @@ std::string write_variant_with_comment(const variant& var,
                 ret += prop.get_name().to_string();
                 ret += "\": ";
 
-                ret += write_variant_with_comment(resolve_json_default_value(prop, prop_value), new_flag, indent_string,
-                                                  new_indent, option);
+                // 每个属性用独立的注释标志: 对象里后续兄弟嵌套结构也能各自生成注释;
+                // 容器分支仍共享 new_flag, 保证同类元素的注释只生成一次。
+                bool prop_flag = true;
+                ret += write_variant_with_comment(resolve_json_default_value(prop, prop_value), prop_flag,
+                                                  indent_string, new_indent, option);
                 if (index < total_element_size - 1) {
                     ret += ",\n";
                 } else {
