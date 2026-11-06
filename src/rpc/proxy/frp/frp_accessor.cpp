@@ -513,9 +513,14 @@ void frp_accessor::close_data_channel(const std::shared_ptr<relay_data_channel>&
 
 void frp_accessor::start_tcp_accept_loop(const std::shared_ptr<listener_runtime>& lst) {
 
+    // listener 被 reconcile_listeners/close() 移除后 acceptor 已关闭，此时绝不能再挂 accept：
+    // 对 closed acceptor 的 async_accept 会立刻以 bad_descriptor 完成，重挂即在 io 线程上
+    // 形成 100% CPU 热循环（服务下线 -> close acceptor -> 回调重挂）。
+    if (!lst || !lst->acceptor.is_open()) return;
+
     lst->acceptor.async_accept([this, self = shared_from_this(), lst](std::error_code ec, asio::ip::tcp::socket sock) {
 
-        if (!signal_->is_reference_valid()) return;
+        if (!signal_->is_reference_valid() || !lst->acceptor.is_open()) return;
 
         if (!ec) {
 
@@ -541,6 +546,14 @@ void frp_accessor::start_tcp_accept_loop(const std::shared_ptr<listener_runtime>
 
             open_data_channel(ch);
 
+        } else {
+            // 关闭 listener 时在途 accept 以 operation_aborted 返回；其余错误也一律收敛，
+            // 不允许在错误状态上立即重挂（否则重蹈 100% CPU 热循环）。
+            if (ec != asio::error::operation_aborted) {
+                FWARN("tcp accept error listener {} :{} err={}", lst->service_name, lst->listen_port,
+                      ec.message());
+            }
+            return;
         }
 
         start_tcp_accept_loop(lst);
@@ -552,7 +565,7 @@ void frp_accessor::start_tcp_accept_loop(const std::shared_ptr<listener_runtime>
 
 void frp_accessor::start_udp_receive_loop(const std::shared_ptr<listener_runtime>& lst) {
 
-    if (!lst->udp_socket) return;
+    if (!lst || !lst->udp_socket || !lst->udp_socket->is_open()) return;
 
     lst->udp_socket->async_receive_from(
 
@@ -560,9 +573,15 @@ void frp_accessor::start_udp_receive_loop(const std::shared_ptr<listener_runtime
 
         [this, self = shared_from_this(), lst](std::error_code ec, std::size_t n) {
 
-            if (!signal_->is_reference_valid() || !lst->udp_socket) return;
+            if (!signal_->is_reference_valid() || !lst->udp_socket || !lst->udp_socket->is_open()) return;
 
-            if (ec) { start_udp_receive_loop(lst); return; }
+            if (ec) {
+                // socket 被 close（listener 移除）后重挂会立刻以 bad_descriptor 完成 -> 热循环
+                if (ec == asio::error::operation_aborted || !lst->udp_socket || !lst->udp_socket->is_open())
+                    return;
+                start_udp_receive_loop(lst);
+                return;
+            }
 
             auto& ep = lst->udp_recv_endpoint_;
 
