@@ -58,6 +58,8 @@ public:
 
     void close();
     bool is_active() const { return kcp_ != nullptr; }
+    /// 尚未被对端 ACK 的 KCP 段数（含发送窗口和发送队列）。
+    std::size_t pending_send() const;
 
 private:
     void tick();

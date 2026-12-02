@@ -190,17 +190,27 @@ P2P 阶段：
 
 `kcp_channel` 不依赖底层是 TCP 还是 UDP，P2P 升级只替换 `on_output` 的底层 socket，不重建 KCP 实例。
 
+### 5.5 短连接与半关闭
+
+后端发完响应立即 FIN（典型 HTTP 短连接）时，provider 不能直接销毁数据通道：
+KCP 是消息化的，最后一帧可能还在发送队列里等待下一次 tick/flush。此时 provider
+进入 `close_after_flush`，等 KCP 发送队列被对端 ACK、relay TCP 写队列排空后再关闭；
+accessor 收到 relay FIN 时同样先排空 local socket 写队列。两侧都有 5s 上限兜底，
+避免对端失联时通道悬挂。
+
 ## 6. P2P upgrade
 
 ### 6.1 触发条件
 
 当前 `maybe_start_p2p` 只检查：
 
+- `enable_p2p == true`（accessor listener 与 provider service 均需允许）
 - `public_server_udp_port != 0`
 - `probed_nat_type != disabled`
 - 通道未关闭且尚未 P2P 成功
 
-注意：`enable_p2p` 字段会写入配置和服务目录，但当前 `maybe_start_p2p` 没有用它做最终开关；实际是否打洞由 UDP 配置和 NAT 探测结果决定。
+`enable_p2p=false` 时 accessor 不发起打洞，provider 也会忽略 `accessor_punch_start`；
+relay 数据面不受影响。
 
 ### 6.2 时序
 

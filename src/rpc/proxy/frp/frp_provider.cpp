@@ -111,6 +111,10 @@ void frp_provider::handle_client_open(const frp_client_open_data& data) {
 
     ch->set_transport(data.transport);
 
+    // provider 侧服务配置才是 p2p 能力的最终开关；accessor 侧已按服务目录裁剪，
+    // 这里再兜一层，确保 enable_p2p=false 的 provider 不会响应打洞请求。
+    ch->set_p2p_enabled(sit->second.enable_p2p);
+
     ch->set_on_release([this, cid = data.connection_uuid]() { channels_.erase(cid); });
 
     ch->set_idle_timeout_seconds(signal_->config().data_channel_idle_timeout_seconds);
@@ -247,7 +251,11 @@ void frp_provider::start_backend_read_loop(const std::shared_ptr<relay_data_chan
 
                 if (!signal_->is_reference_valid() || ch->is_closed()) return;
 
-                if (ec) { close_data_channel(ch); return; } // 3.8: 错误收敛到关闭序列，禁止无限重挂自旋
+                if (ec) {
+                    // UDP 无 FIN 语义；任何错误仍按原路径立即收敛。
+                    close_data_channel(ch);
+                    return;
+                }
 
                 if (n > 0) {
                     if (ch->has_kcp()) {
@@ -273,7 +281,16 @@ void frp_provider::start_backend_read_loop(const std::shared_ptr<relay_data_chan
 
                 if (!signal_->is_reference_valid() || ch->is_closed()) return;
 
-                if (ec) { close_data_channel(ch); return; } // 3.8: 错误收敛到关闭序列，禁止无限重挂自旋
+                if (ec) {
+                    // 后端 FIN（HTTP 短连接发完响应即关闭）不能立刻销毁通道：
+                    // 已入 KCP 发送队列的响应尚未完成 tick/flush，直接 close 会丢掉整包数据。
+                    if (ec == asio::error::eof) {
+                        ch->close_after_flush();
+                    } else {
+                        close_data_channel(ch);
+                    }
+                    return;
+                }
 
                 if (n > 0) {
                     if (ch->has_kcp()) {
@@ -467,6 +484,11 @@ void frp_provider::handle_p2p_message(std::uint8_t cmd, std::string payload) {
         if (it == channels_.end()) return;
 
         auto& ch = it->second;
+
+        if (!ch->p2p_enabled()) {
+            FINFO("p2p disabled, ignore accessor_punch_start conn={}", ps.connection_uuid);
+            return;
+        }
 
 
 
@@ -846,6 +868,8 @@ void frp_provider::handle_p2p_message(std::uint8_t cmd, std::string payload) {
 
 
 void frp_provider::maybe_start_p2p(const std::shared_ptr<relay_data_channel>& ch) {
+
+    if (!ch->p2p_enabled()) return;
 
     if (signal_->config().public_server_udp_port == 0) return;
 

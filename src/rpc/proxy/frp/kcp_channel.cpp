@@ -72,6 +72,10 @@ void kcp_channel::close() {
     on_output_ = nullptr;
 }
 
+std::size_t kcp_channel::pending_send() const {
+    return kcp_ ? static_cast<std::size_t>(ikcp_waitsnd(kcp_.get())) : 0;
+}
+
 int kcp_channel::output_cb_static(const char* buf, int len, ikcpcb*, void* user) {
     auto* ch = static_cast<kcp_channel*>(user);
     if (ch->on_output_) ch->on_output_(reinterpret_cast<const std::uint8_t*>(buf),

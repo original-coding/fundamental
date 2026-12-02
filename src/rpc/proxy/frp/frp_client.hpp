@@ -15,6 +15,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -52,7 +53,10 @@ public:
     void async_write_framed(const std::shared_ptr<std::string>& packet);
     void async_write_raw(const void* data, std::size_t len);
     void async_read_framed(std::function<void(std::string)> on_frame);
-    void async_read_raw(std::function<void(const char*, std::size_t)> on_data);
+    /// on_error 为空时保持旧行为（错误即 release_obj）；提供 on_error 后由调用方决定如何收尾，
+    /// 便于区分对端 FIN（可优雅排空）与真实链路错误。
+    void async_read_raw(std::function<void(const char*, std::size_t)> on_data,
+                        std::function<void(std::error_code)> on_error = {});
 
     std::string local_endpoint_string() const;
     std::string remote_endpoint_string() const;
@@ -62,6 +66,8 @@ public:
     void async_buffers_read_some(network_read_buffers_t buffers, network_io_handler_t handler) override;
     void async_buffers_write(network_write_buffers_t buffers, network_io_handler_t handler) override;
     void async_buffers_write_some(network_write_buffers_t buffers, network_io_handler_t handler) override;
+    /// 等待当前写队列排空后回调（io 线程）。用于优雅收尾，避免关闭时丢掉已入队数据。
+    void async_drain(std::function<void()> cb);
     const asio::any_io_executor& get_current_executor() override;
 
 private:
@@ -92,7 +98,9 @@ private:
     // raw read state
     std::array<char, 16 * 1024> raw_buf_ {};
     std::function<void(const char*, std::size_t)> raw_callback_;
+    std::function<void(std::error_code)> raw_error_callback_;
     std::function<void()> on_release_;
+    std::function<void()> drain_cb_;
 };
 
 // =============================================================================
@@ -181,6 +189,9 @@ public:
     /// 三层模型入口（规范 §4.1）：任意线程可调用，只投递；io 线程内直接执行关闭序列。
     void release_obj();
     void close();
+    /// 优雅收尾：等 KCP 发送队列/relay TCP 写队列排空后再关闭通道。
+    /// drain_kcp=false 仅等待本端写队列（accessor 收到 relay FIN 时只关心本地投递）。
+    void close_after_flush(bool drain_kcp = true);
 
     // --- identity (read-only) ---
     const std::string& connection_uuid() const { return connection_uuid_; }
@@ -191,6 +202,8 @@ public:
     bool is_closed() const { return closed_.load(); }
     bool is_p2p_active() const { return p2p_success_; }
     void set_p2p_active(bool v) { p2p_success_ = v; }
+    bool p2p_enabled() const { return p2p_enabled_; }
+    void set_p2p_enabled(bool enabled) { p2p_enabled_ = enabled; }
     const asio::any_io_executor& get_executor() const { return executor_; }
 
     // --- identity setters (called once during handshake) ---
@@ -246,6 +259,7 @@ public:
 
 private:
     void start_p2p_read_loop();
+    void poll_drain();
     void reg_pool_object();
 
     std::string connection_uuid_;
@@ -256,6 +270,7 @@ private:
     std::uint32_t idle_timeout_sec_ = 0;
     std::atomic<bool> closed_  = false;
     bool p2p_success_          = false;
+    bool p2p_enabled_          = true;
     std::uint16_t my_external_port_ = 0;
     std::string my_external_ip_;
     std::shared_ptr<frp_tcp_channel> tcp_;
@@ -263,6 +278,12 @@ private:
     asio::steady_timer idle_timer_;
     asio::steady_timer handshake_timer_;
     asio::steady_timer punch_retry_timer_;
+    asio::steady_timer drain_timer_;
+    bool drain_close_pending_ = false;
+    bool drain_tcp_waiting_   = false;
+    bool drain_kcp_           = true;
+    std::uint32_t drain_poll_delay_ms_ = 5;
+    std::chrono::steady_clock::time_point drain_deadline_;
 
     // punch engine (created on maybe_start_p2p)
     std::shared_ptr<frp_punch_engine> punch_engine_;

@@ -125,8 +125,24 @@ void frp_tcp_channel::async_write_framed(const std::shared_ptr<std::string>& pac
     });
 }
 
+void frp_tcp_channel::async_drain(std::function<void()> cb) {
+    if (!cb) return;
+    asio::post(executor_, [this, self = shared_from_this(), cb = std::move(cb)]() mutable {
+        if (!reference_.is_valid()) { cb(); return; }
+        if (write_queue_.empty()) { cb(); return; }
+        drain_cb_ = std::move(cb);
+    });
+}
+
 void frp_tcp_channel::do_write() {
-    if (write_queue_.empty()) return;
+    if (write_queue_.empty()) {
+        if (drain_cb_) {
+            auto cb = std::move(drain_cb_);
+            drain_cb_ = nullptr;
+            cb();
+        }
+        return;
+    }
     auto& cur = write_queue_.front();
     if (is_ssl()) {
 #ifndef NETWORK_DISABLE_SSL
@@ -135,7 +151,7 @@ void frp_tcp_channel::do_write() {
                 if (!reference_.is_valid()) return;
                 if (ec) { release_obj(); return; }
                 write_queue_.pop_front();
-                if (!write_queue_.empty()) do_write();
+                do_write();
             });
 #endif
     } else {
@@ -144,7 +160,7 @@ void frp_tcp_channel::do_write() {
                 if (!reference_.is_valid()) return;
                 if (ec) { release_obj(); return; }
                 write_queue_.pop_front();
-                if (!write_queue_.empty()) do_write();
+                do_write();
             });
     }
 }
@@ -189,14 +205,19 @@ void frp_tcp_channel::async_write_raw(const void* data, std::size_t len) {
     async_write_framed(std::make_shared<std::string>(static_cast<const char*>(data), len));
 }
 
-void frp_tcp_channel::async_read_raw(std::function<void(const char*, std::size_t)> on_data) {
+void frp_tcp_channel::async_read_raw(std::function<void(const char*, std::size_t)> on_data,
+                                     std::function<void(std::error_code)> on_error) {
     raw_callback_ = std::move(on_data);
+    raw_error_callback_ = std::move(on_error);
     if (is_ssl()) {
 #ifndef NETWORK_DISABLE_SSL
         ssl_stream_->async_read_some(asio::buffer(raw_buf_.data(), raw_buf_.size()),
             [this, self = shared_from_this()](const std::error_code& ec, std::size_t n) {
                 if (!reference_.is_valid()) return;
-                if (ec) { release_obj(); return; }
+                if (ec) {
+                    if (raw_error_callback_) { raw_error_callback_(ec); return; }
+                    release_obj(); return;
+                }
                 if (n > 0 && raw_callback_) raw_callback_(raw_buf_.data(), n);
             });
 #endif
@@ -204,7 +225,10 @@ void frp_tcp_channel::async_read_raw(std::function<void(const char*, std::size_t
         socket_.async_read_some(asio::buffer(raw_buf_.data(), raw_buf_.size()),
             [this, self = shared_from_this()](const std::error_code& ec, std::size_t n) {
                 if (!reference_.is_valid()) return;
-                if (ec) { release_obj(); return; }
+                if (ec) {
+                    if (raw_error_callback_) { raw_error_callback_(ec); return; }
+                    release_obj(); return;
+                }
                 if (n > 0 && raw_callback_) raw_callback_(raw_buf_.data(), n);
             });
     }
@@ -242,6 +266,8 @@ void frp_tcp_channel::async_buffers_write_some(network_write_buffers_t buffers, 
 const asio::any_io_executor& frp_tcp_channel::get_current_executor() { return executor_; }
 
 void frp_tcp_channel::close() {
+    drain_cb_ = nullptr;
+    raw_error_callback_ = nullptr;
     if (!socket_.is_open()) return;
     auto fc = [this, ptr = shared_from_this()]() {
         asio::error_code ec;
@@ -328,11 +354,12 @@ void frp_signal_channel::notify_disconnect_once() {
 relay_data_channel::relay_data_channel(const asio::any_io_executor& ex,
                                        std::string conn_id, std::string peer) :
 connection_uuid_(std::move(conn_id)), peer_uuid_(std::move(peer)), executor_(ex),
-idle_timer_(ex), handshake_timer_(ex), punch_retry_timer_(ex),
+idle_timer_(ex), handshake_timer_(ex), punch_retry_timer_(ex), drain_timer_(ex),
 backend_socket_(ex), local_socket_(ex) {
     io_context_pool::Instance().reg_timer(idle_timer_);
     io_context_pool::Instance().reg_timer(handshake_timer_);
     io_context_pool::Instance().reg_timer(punch_retry_timer_);
+    io_context_pool::Instance().reg_timer(drain_timer_);
 }
 
 std::shared_ptr<relay_data_channel> relay_data_channel::create(const asio::any_io_executor& ex,
@@ -351,6 +378,7 @@ relay_data_channel::~relay_data_channel() {
     io_context_pool::Instance().unreg_timer(idle_timer_);
     io_context_pool::Instance().unreg_timer(handshake_timer_);
     io_context_pool::Instance().unreg_timer(punch_retry_timer_);
+    io_context_pool::Instance().unreg_timer(drain_timer_);
     io_context_pool::Instance().unreg_object(this);
     if (kcp_ch_) kcp_ch_->close();
     if (p2p_socket_) { std::error_code ec; p2p_socket_->close(ec); }
@@ -432,6 +460,7 @@ void relay_data_channel::close() {
     io_context_pool::Instance().unreg_timer(idle_timer_);
     io_context_pool::Instance().unreg_timer(handshake_timer_);
     io_context_pool::Instance().unreg_timer(punch_retry_timer_);
+    io_context_pool::Instance().unreg_timer(drain_timer_);
     if (punch_engine_) { punch_engine_->release(); punch_engine_.reset(); }
     if (kcp_ch_) { kcp_ch_->close(); kcp_ch_.reset(); }
     if (p2p_socket_) { std::error_code ec; p2p_socket_->close(ec); p2p_socket_.reset(); }
@@ -439,6 +468,7 @@ void relay_data_channel::close() {
     std::error_code ec;
     idle_timer_.cancel();
     handshake_timer_.cancel();
+    drain_timer_.cancel();
     cancel_punch_retry();
     // 只 clear 不 reset：在途写的完成回调捕获 relay 强引用，writer 必须活到回调执行完
     if (data_writer_) data_writer_->clear();
@@ -447,6 +477,71 @@ void relay_data_channel::close() {
     if (local_socket_.is_open()) local_socket_.close(ec);
     if (local_udp_socket_) { local_udp_socket_->close(ec); local_udp_socket_.reset(); }
     if (on_release_) on_release_();
+}
+
+void relay_data_channel::close_after_flush(bool drain_kcp) {
+    if (closed_.load() || drain_close_pending_) return;
+    if (!io_context_pool::Instance().running_in_io_thread()) {
+        bool v = drain_kcp;
+        asio::post(executor_, [self = shared_from_this(), v]() { self->close_after_flush(v); });
+        return;
+    }
+
+    drain_close_pending_ = true;
+    drain_kcp_ = drain_kcp;
+    drain_poll_delay_ms_ = 5;
+    drain_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    // 后端已 EOF，继续打洞没有意义；终止尚未成功的 P2P 尝试，避免短链结束后仍在后台重试。
+    handshake_timer_.cancel();
+    cancel_punch_retry();
+    if (!is_p2p_active() && punch_engine_) {
+        punch_engine_->release();
+        punch_engine_.reset();
+    }
+    FINFO("relay_data_channel draining before close conn={}", connection_uuid_);
+    // 首次检查延后一个短周期：serialized_writer::push 走 post，数据帧可能刚入队还没执行；
+    // 立刻检查 empty() 会误判为已排空而丢掉最后一帧。
+    drain_timer_.expires_after(std::chrono::milliseconds(drain_poll_delay_ms_));
+    drain_timer_.async_wait([self = shared_from_this()](const std::error_code& ec) {
+        if (!ec) self->poll_drain();
+    });
+}
+
+void relay_data_channel::poll_drain() {
+    if (closed_.load() || !drain_close_pending_) return;
+
+    if (std::chrono::steady_clock::now() >= drain_deadline_) {
+        FWARN("relay_data_channel drain timeout, force close conn={}", connection_uuid_);
+        close();
+        return;
+    }
+
+    // KCP 发送队列尚未被对端 ACK：数据还在本端，必须等它真正送达。
+    // 通道尚未完成 init_kcp 时，pending_writes 是待经 KCP 补发的数据，同样不能丢。
+    const bool kcp_pending = drain_kcp_ &&
+        ((kcp_ch_ && kcp_ch_->pending_send() > 0) ||
+         (!kcp_ch_ && !pending_writes_.empty()));
+    // backend/local 侧写队列：serialized_writer 的 push 是 post，drain 在这里等待其完成。
+    const bool writer_pending = data_writer_ && !data_writer_->empty();
+    if (kcp_pending || writer_pending) {
+        drain_timer_.expires_after(std::chrono::milliseconds(drain_poll_delay_ms_));
+        drain_poll_delay_ms_ = std::min<std::uint32_t>(drain_poll_delay_ms_ * 2, 100);
+        drain_timer_.async_wait([self = shared_from_this()](const std::error_code& ec) {
+            if (!ec) self->poll_drain();
+        });
+        return;
+    }
+
+    if (p2p_socket_) { close(); return; }
+
+    if (tcp_) {
+        if (drain_tcp_waiting_) return;
+        drain_tcp_waiting_ = true;
+        tcp_->async_drain([self = shared_from_this()]() { self->close(); });
+        return;
+    }
+
+    close();
 }
 
 void relay_data_channel::init_kcp() {

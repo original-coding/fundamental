@@ -495,6 +495,16 @@ void frp_accessor::start_data_forward_read_loop(const std::shared_ptr<relay_data
 
         start_data_forward_read_loop(ch);
 
+    }, [this, self, ch](std::error_code ec) {
+        if (!signal_->is_reference_valid() || ch->is_closed()) return;
+        // 对端（provider）在后端 EOF 后会先排空 KCP 再关闭 relay TCP：
+        // 收到 FIN 时本端可能仍有最后一帧在写入 local socket，必须先排空本地写队列，
+        // 否则 HTTP 短连接会读到截断响应。
+        if (ec == asio::error::eof) {
+            ch->close_after_flush(false);
+        } else {
+            close_data_channel(ch);
+        }
     });
 
 }
@@ -535,6 +545,8 @@ void frp_accessor::start_tcp_accept_loop(const std::shared_ptr<listener_runtime>
             ch->set_service_name(lst->service_name);
 
             ch->set_transport(lst->service_type);
+
+            ch->set_p2p_enabled(lst->enable_p2p && lst->provider_enable_p2p);
 
             ch->set_on_release([this, cid]() { channels_.erase(cid); });
 
@@ -602,6 +614,8 @@ void frp_accessor::start_udp_receive_loop(const std::shared_ptr<listener_runtime
                 ch->set_service_name(lst->service_name);
 
                 ch->set_transport(frp_service_udp);
+
+                ch->set_p2p_enabled(lst->enable_p2p && lst->provider_enable_p2p);
 
                 ch->local_udp_socket() = lst->udp_socket;
 
@@ -1030,6 +1044,8 @@ void frp_accessor::handle_p2p_message(std::uint8_t cmd, std::string payload) {
 
 
 void frp_accessor::maybe_start_p2p(const std::shared_ptr<relay_data_channel>& ch) {
+
+    if (!ch->p2p_enabled()) return;
 
     if (signal_->config().public_server_udp_port == 0) return;
 
