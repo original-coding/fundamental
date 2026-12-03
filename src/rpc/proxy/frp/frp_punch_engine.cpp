@@ -73,9 +73,7 @@ frp_punch_engine::frp_punch_engine(config cfg, signal_sender sender)
       deadline_timer_(executor_),
       punch_timer_(executor_)
 {
-    std::hash<std::string> hasher;
-    punch_tag_ = static_cast<std::uint32_t>(hasher(connection_uuid_) & 0xFFFFFFFF);
-    if (punch_tag_ == 0) punch_tag_ = 1;
+    punch_tag_ = frp_stable_id32(connection_uuid_);
     io_context_pool::Instance().reg_timer(endpoint_probe_timer_);
     io_context_pool::Instance().reg_timer(deadline_timer_);
     io_context_pool::Instance().reg_timer(punch_timer_);

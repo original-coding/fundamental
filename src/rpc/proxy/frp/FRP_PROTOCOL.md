@@ -190,6 +190,11 @@ P2P 阶段：
 
 `kcp_channel` 不依赖底层是 TCP 还是 UDP，P2P 升级只替换 `on_output` 的底层 socket，不重建 KCP 实例。
 
+KCP `conv` 与 P2P `punch_tag` 都由 `connection_uuid` 经 wyhash 派生的稳定 32 位 ID 得到
+（`frp_stable_id32`，为 `0` 时置 `1`）。这两端字段必须跨标准库一致：禁止使用
+`std::hash`，其实现由 libstdc++ / libc++ 各自决定，Android 与 Linux 会算出不同值，
+导致 KCP 因 `conv` 不匹配静默丢包。
+
 ### 5.5 短连接与半关闭
 
 后端发完响应立即 FIN（典型 HTTP 短连接）时，provider 不能直接销毁数据通道：
@@ -254,7 +259,7 @@ UDP punch 探测包为 8 字节明文：
 uint32 punch_tag LE + uint16 src_port LE + uint16 target_port LE
 ```
 
-- `punch_tag` 由 `hash(connection_uuid)` 生成，`0` 时置为 `1`。
+- `punch_tag` 由 `frp_stable_id32(connection_uuid)`（wyhash）生成，`0` 时置为 `1`。
 - 收到后校验 `punch_tag` 和端口集合；命中后记录实际收到包的对端 endpoint。
 
 ### 6.5 失败重试

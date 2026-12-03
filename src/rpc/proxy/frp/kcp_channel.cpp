@@ -1,5 +1,6 @@
 #include "kcp_channel.hpp"
 
+#include "frp_common.hpp"
 #include "fundamental/basic/log.h"
 
 namespace network::proxy
@@ -19,9 +20,7 @@ kcp_channel::~kcp_channel() {
 
 void kcp_channel::init() {
     if (kcp_) return;
-    std::hash<std::string> hasher;
-    auto conv = static_cast<std::uint32_t>(hasher(salt_) & 0xFFFFFFFF);
-    if (conv == 0) conv = 1;
+    const auto conv = frp_stable_id32(salt_);
     kcp_.reset(ikcp_create(conv, this));
     ikcp_setoutput(kcp_.get(), output_cb_static);
     ikcp_wndsize(kcp_.get(), 256, 256);
